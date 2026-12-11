@@ -1,6 +1,20 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { profileDirectory, browserUserAgent } = require('../src/platform.cjs');
+const { profileDirectory, profilePathWarning, browserUserAgent } = require('../src/platform.cjs');
+
+test('Windows profiles too deep for WhatsApp storage are flagged with the limit, other platforms never', () => {
+  assert.equal(profilePathWarning('C:\\duet\\.duet-data', 'win32'), null);
+  assert.equal(profilePathWarning('C:\\' + 'x'.repeat(81) + '\\.duet-data', 'win32'), null, '95 characters still fits');
+  const deep = 'C:\\Users\\someone\\AppData\\Roaming\\Some App\\workspaces\\' + 'a'.repeat(100) + '\\duet\\.duet-data';
+  const warning = profilePathWarning(deep, 'win32');
+  assert.equal(warning.code, 'profile_path_too_long');
+  assert.equal(warning.profileLength, deep.length);
+  assert.equal(warning.maxProfileLength, 95);
+  assert.match(warning.message, /database error occurred on your browser/);
+  assert.match(warning.message, /C:\\duet/);
+  assert.equal(profilePathWarning('C:\\' + 'x'.repeat(82) + '\\.duet-data', 'win32').profileLength, 96);
+  assert.equal(profilePathWarning('/Users/test/' + 'a'.repeat(300), 'darwin'), null);
+});
 
 test('Mac profiles stay outside the app bundle and are stable across source/installed runs', () => {
   const inputs = { platform: 'darwin', appData: '/Users/test/Library/Application Support', sourceRoot: '/Users/test/Downloads/duet', executable: '/Users/test/Applications/WhatsApp-Duet.app/Contents/MacOS/WhatsApp-Duet' };

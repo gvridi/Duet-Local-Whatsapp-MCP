@@ -8,7 +8,7 @@ const { WhatsAppRuntime, wppAction } = require('./wpp-runtime.cjs');
 const { AgentService } = require('./agent-service.cjs');
 const { parseTool } = require('./protocol.cjs');
 const { startBridge } = require('./bridge.cjs');
-const { profileDirectory, browserUserAgent } = require('./platform.cjs');
+const { profileDirectory, profilePathWarning, browserUserAgent } = require('./platform.cjs');
 const { accountIds, accountLimit, accountId, accountSlot, readAccounts, visibleAccounts } = require('./accounts.cjs');
 const smoke = process.argv.includes('--smoke-test');
 const background = process.argv.includes('--background');
@@ -20,6 +20,8 @@ const profile = profileDirectory({ packaged: app.isPackaged, executable: app.get
 const dataDir = smoke ? (process.env.DUET_SMOKE_DATA || path.join(profile, 'smoke')) : profile;
 fs.mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', dataDir);
+const pathWarning = smoke ? null : profilePathWarning(dataDir);
+if (pathWarning) console.warn(pathWarning.message);
 if (process.platform === 'win32') app.setAppUserModelId('local.whatsapp.duet');
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 const configPath = path.join(dataDir, 'settings.json');
@@ -357,8 +359,11 @@ async function createWindow() {
   ipcMain.handle('duet:action', (event, name, args) => { if (event.sender !== win.webContents) throw new Error('Forbidden'); return localAction(name, args); });
   await win.loadFile(path.join(__dirname, 'shell.html'));
   accounts.forEach(secureView);
-  service = new AgentService({ directory: dataDir, accounts, runtime, dom: evaluate, assertAccess: assertAgentAccess, changed: broadcast, notify: notifyUser });
+  service = new AgentService({ directory: dataDir, accounts, runtime, dom: evaluate, assertAccess: assertAgentAccess, changed: broadcast, notify: notifyUser, pathWarning });
   layout(); broadcast();
+  if (pathWarning) {
+    void dialog.showMessageBox(win, { type: 'warning', title: 'Duet folder path is too long', message: 'WhatsApp may not be able to save its data in this folder.', detail: pathWarning.message });
+  }
   win.on('resize', layout);
   win.on('closed', () => { accounts.forEach(a => { if (!a.view.webContents.isDestroyed()) a.view.webContents.close(); }); win = null; app.quit(); });
   if (smoke) return runSmoke();
@@ -369,7 +374,7 @@ async function createWindow() {
       try {
         const result = await evaluate(a, 'snapshot', { maxChars: 1000 });
         a.currentChat = result.currentChat;
-        a.status = ({ linked: 'Linked', 'link-required': 'Scan QR to link', 'unsupported-browser': 'Browser compatibility error', loading: 'Loading WhatsApp' })[result.status] || 'Loading WhatsApp';
+        a.status = ({ linked: 'Linked', 'link-required': 'Scan QR to link', 'unsupported-browser': 'Browser compatibility error', 'storage-error': 'WhatsApp storage error', loading: 'Loading WhatsApp' })[result.status] || 'Loading WhatsApp';
         if (result.status === 'link-required') { a.profilePhoto = null; a.profilePhotoCheckAt = 0; }
         void refreshProfilePhoto(a);
         if (result.status === 'unsupported-browser' && !a.retriedCompatibility) { a.retriedCompatibility = true; a.view.webContents.reloadIgnoringCache(); }

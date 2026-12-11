@@ -26,7 +26,7 @@ function pageAction(action, args = {}) {
     return { title: titled?.getAttribute('title') || null, preview: el.innerText?.slice(0, 1200) || '' };
   };
   if (action === 'snapshot') return {
-    status: document.querySelector('#pane-side') ? 'linked' : document.querySelector('a[href*="google.com/chrome"]') ? 'unsupported-browser' : (location.pathname.includes('/login') || /Scan to log in|Log into WhatsApp|Scan the QR code/i.test(document.body.innerText)) ? 'link-required' : 'loading',
+    status: document.querySelector('#pane-side') ? 'linked' : document.querySelector('a[href*="google.com/chrome"]') ? 'unsupported-browser' : /database error occurred on your browser/i.test(document.body.innerText) ? 'storage-error' : (location.pathname.includes('/login') || /Scan to log in|Log into WhatsApp|Scan the QR code/i.test(document.body.innerText)) ? 'link-required' : 'loading',
     currentChat: title,
     revision: context.revision,
     text: (main?.innerText || document.body.innerText || '').slice(-Math.min(args.maxChars || 20000, 50000)),

@@ -66,13 +66,25 @@ function accountStartupError(a, { error, phase, waitedMs, retryable, historySync
   return err;
 }
 class AgentService {
-  constructor({ directory, accounts, runtime, dom, assertAccess, changed, notify, readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS, readyPollMs = DEFAULT_READY_POLL_MS }) {
+  constructor({ directory, accounts, runtime, dom, assertAccess, changed, notify, readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS, readyPollMs = DEFAULT_READY_POLL_MS, pathWarning = null }) {
     this.directory = directory; this.accounts = accounts; this.runtime = runtime; this.dom = dom; this.assertAccess = assertAccess; this.changed = changed;
+    this.pathWarning = pathWarning;
     this.notify = notify || (() => {});
     this.readyTimeoutMs = readyTimeoutMs; this.readyPollMs = readyPollMs;
     this.store = new PersistentState(directory); this.eventCursor = new Map(); this.polling = false; this.names = new Map();
     if (!Array.isArray(this.store.data.watches)) this.store.data.watches = [];
     this.reconcileWatches();
+  }
+  // WhatsApp Web shows its QR code next to the storage error, so without this an agent would
+  // keep asking the user to scan a code that cannot link.
+  storageReason(base = 'WhatsApp Web reported "A database error occurred on your browser": it could not save its local data. Scanning the QR code will not fix this.') {
+    return this.pathWarning ? `${base} Likely cause: ${this.pathWarning.message}` : `${base} Ask the user to check the Duet window; closing and reopening Duet, freeing disk space or checking antivirus may help.`;
+  }
+  statusNotes(a) {
+    return {
+      ...(a.status === 'WhatsApp storage error' ? { storageError: this.storageReason() } : {}),
+      ...(this.pathWarning ? { warning: this.pathWarning } : {})
+    };
   }
   needsReadReady(tool, args = {}) {
     return READY_WAIT_READS.has(tool) || (tool === 'save_contact' && Boolean(args?.dryRun));
@@ -85,6 +97,9 @@ class AgentService {
       this.assertAccess(a);
       if (!this.accounts.includes(a)) throw new Error('Account is not configured in Duet.');
       if (gone?.()) throw new Error('The caller went away before this request ran; it was not run.');
+      if (a.status === 'WhatsApp storage error') {
+        throw accountStartupError(a, { error: 'account_unavailable', phase: 'storage_error', waitedMs: Date.now() - started, retryable: false, reason: this.storageReason() });
+      }
       if (a.status === 'Scan QR to link') throw accountStartupError(a, { error: 'account_link_required', phase: 'link_required', waitedMs: Date.now() - started, retryable: false });
       if (a.status === 'Browser compatibility error' || a.status === 'Reload needed' || /^Load failed/.test(a.status || '')) {
         throw accountStartupError(a, { error: 'account_unavailable', phase: 'load_failed', waitedMs: Date.now() - started, retryable: false });
@@ -94,7 +109,8 @@ class AgentService {
       if (state?.ready) return { waitedMs: Date.now() - started };
       if (state?.terminal) {
         if (state.phase === 'link_required') throw accountStartupError(a, { error: 'account_link_required', phase: 'link_required', waitedMs: Date.now() - started, retryable: false });
-        throw accountStartupError(a, { error: 'account_unavailable', phase: state.phase || 'unavailable', waitedMs: Date.now() - started, retryable: false, reason: state.reason });
+        const reason = state.phase === 'storage_error' ? this.storageReason(state.reason || undefined) : state.reason;
+        throw accountStartupError(a, { error: 'account_unavailable', phase: state.phase || 'unavailable', waitedMs: Date.now() - started, retryable: false, reason });
       }
       const now = Date.now();
       if (now >= deadline) {
@@ -179,8 +195,8 @@ class AgentService {
   async dispatch(tool, args, gone) {
     const a = this.account(args.account);
     if (tool === 'account_status') {
-      try { return { account: a.id, access: 'full', ...await this.api(a, 'status') }; }
-      catch (error) { return { account: a.id, access: 'full', ready: false, error: integrationHint(error.message) }; }
+      try { return { account: a.id, access: 'full', ...await this.api(a, 'status'), ...this.statusNotes(a) }; }
+      catch (error) { return { account: a.id, access: 'full', ready: false, error: integrationHint(error.message), ...this.statusNotes(a) }; }
     }
     if (this.needsReadReady(tool, args)) await this.waitForReadReady(a, gone);
     if (API_READS.has(tool)) return this.api(a, tool, args);

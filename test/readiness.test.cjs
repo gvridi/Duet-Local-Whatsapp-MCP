@@ -176,6 +176,51 @@ test('terminal states fail immediately without waiting out the timeout', async (
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('a WhatsApp storage error is reported as unavailable, not as a QR link, and names the path cause', async () => {
+  let probes = 0;
+  const accounts = [{ id: 'a', agentEnabled: true, status: 'WhatsApp storage error', view: { webContents: {} } }];
+  const runtime = {
+    readiness: async () => { probes++; return { ready: false, terminal: true, phase: 'storage_error', reason: 'WhatsApp Web reported a database error.' }; },
+    call: async () => ({ ready: false })
+  };
+  const { svc, directory } = makeService({ accounts, runtime, readyTimeoutMs: 5000, readyPollMs: 100 });
+  try {
+    await assert.rejects(
+      () => svc.dispatch('list_chats', parseTool('list_chats', { account: 'a' })),
+      err => {
+        const details = JSON.parse(err.message);
+        return err.code === 'account_unavailable' && details.phase === 'storage_error' && details.retryable === false && /QR code will not fix this/.test(details.message);
+      }
+    );
+    assert.equal(probes, 0, 'The sidebar status alone stops the wait');
+
+    // Detected by the page probe before the sidebar status catches up; the path warning is attached.
+    accounts[0].status = 'Loading WhatsApp';
+    svc.pathWarning = { code: 'profile_path_too_long', message: 'Profile path too long for WhatsApp storage.' };
+    await assert.rejects(
+      () => svc.dispatch('list_chats', parseTool('list_chats', { account: 'a' })),
+      err => err.code === 'account_unavailable' && /database error[\s\S]*Profile path too long/.test(JSON.parse(err.message).message)
+    );
+    assert.equal(probes, 1);
+
+    accounts[0].status = 'WhatsApp storage error';
+    const status = await svc.dispatch('account_status', parseTool('account_status', { account: 'a' }));
+    assert.equal(status.warning.code, 'profile_path_too_long');
+    assert.match(status.storageError, /Profile path too long/);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('account_status carries no storage notes when the profile path is fine', async () => {
+  const accounts = [{ id: 'a', agentEnabled: true, status: 'Linked', view: { webContents: {} } }];
+  const runtime = { readiness: async () => ({ ready: true, terminal: false, phase: 'ready' }), call: async () => ({ ready: true }) };
+  const { svc, directory } = makeService({ accounts, runtime });
+  try {
+    const status = await svc.dispatch('account_status', parseTool('account_status', { account: 'a' }));
+    assert.equal('warning' in status, false);
+    assert.equal('storageError' in status, false);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('kill switches refuse immediately and abort an in-progress wait when toggled off', async () => {
   let probes = 0;
   const accounts = [{ id: 'b', agentEnabled: false, status: 'Loading', view: { webContents: {} } }];

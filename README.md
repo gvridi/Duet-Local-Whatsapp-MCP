@@ -26,6 +26,10 @@ For an x64 build, open `release/WhatsApp-Duet-win32-x64/WhatsApp-Duet.exe`. If P
 2. In the account's sidebar settings, turn on **MCP access** and choose **Copy MCP config**.
 3. Add the server to your agent's MCP settings and reconnect it. Ask the agent to call `list_accounts` and `account_status` to check the connection.
 
+#### Keep the Duet folder path short
+
+Clone Duet into a short folder such as `C:\duet`. WhatsApp Web stores files up to 164 characters below Duet's profile folder, and Windows refuses paths longer than 260 characters by default. If the profile folder path (`<clone>\.duet-data`, or `<clone>\release\.duet-data` for a packaged build) is longer than 95 characters, WhatsApp shows "A database error occurred on your browser. Please relink your device." The QR code then won't link. Duet warns about this when it starts. Agents see it in `account_status` and in read errors, so they don't keep asking for a new QR scan.
+
 #### Windows 11 with Smart App Control
 
 Smart App Control blocks unsigned apps that Windows hasn't seen before. Every local package build counts as new, so `WhatsApp-Duet.exe` won't open ("An Application Control policy has blocked this file") and `npm run verify:packaged` fails with `spawn UNKNOWN`. To check, open **Windows Security → App & browser control → Smart App Control**.

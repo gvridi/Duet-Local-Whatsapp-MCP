@@ -433,6 +433,9 @@ class WhatsAppRuntime {
         if (!W) return { ready: false, terminal: false, phase: 'injecting' };
         if (!W.isReady) return { ready: false, terminal: false, phase: 'initializing' };
         if (!W.conn?.isAuthenticated?.()) {
+          if (/database error occurred on your browser/i.test(document.body?.innerText || '')) {
+            return { ready: false, terminal: true, phase: 'storage_error', reason: 'WhatsApp Web reported "A database error occurred on your browser": it could not save its local data. Scanning the QR code will not fix this.' };
+          }
           const login = location.pathname.includes('/login') || /Scan to log in|Log into WhatsApp|Scan the QR code/i.test(document.body?.innerText || '');
           return { ready: false, terminal: login, phase: login ? 'link_required' : 'authenticating' };
         }
