@@ -33,7 +33,16 @@ const client = new Client({ name: 'packaged-duet-test', version: '1.0' });
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-mcp-'));
 fs.writeFileSync(path.join(temporary, 'settings.json'), JSON.stringify({ agentEnabled: [false] }));
 try {
-  await client.connect(new StdioClientTransport({ command: executable, args: [path.join(resources, 'app.asar/src/mcp.mjs')], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DUET_DISCOVERY: path.join(temporary, 'agent-connection.json') } }));
+  try {
+    await client.connect(new StdioClientTransport({ command: executable, args: [path.join(resources, 'app.asar/src/mcp.mjs')], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DUET_DISCOVERY: path.join(temporary, 'agent-connection.json') } }));
+  } catch (error) {
+    // Windows 11 Smart App Control blocks unsigned executables it has no reputation for,
+    // which includes every freshly packaged Duet build. Node only reports "spawn UNKNOWN".
+    if (process.platform === 'win32' && ['UNKNOWN', 'EPERM', 'EACCES'].includes(error.code)) {
+      throw new Error(`Windows refused to start ${executable} (spawn ${error.code}). On Windows 11 this is usually Smart App Control blocking the unsigned build: check Windows Security > App & browser control > Smart App Control. See "Windows 11 with Smart App Control" in README.md to run Duet from source instead.`, { cause: error });
+    }
+    throw error;
+  }
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map(tool => tool.name).sort(), protocol.definitions.map(tool => tool.name).sort());
   assert.match(client.getInstructions(), /FULL ACCESS kill switch/);

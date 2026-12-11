@@ -26,6 +26,18 @@ For an x64 build, open `release/WhatsApp-Duet-win32-x64/WhatsApp-Duet.exe`. If P
 2. In the account's sidebar settings, turn on **MCP access** and choose **Copy MCP config**.
 3. Add the server to your agent's MCP settings and reconnect it. Ask the agent to call `list_accounts` and `account_status` to check the connection.
 
+#### Windows 11 with Smart App Control
+
+Smart App Control blocks unsigned apps that Windows hasn't seen before. Every local package build counts as new, so `WhatsApp-Duet.exe` won't open ("An Application Control policy has blocked this file") and `npm run verify:packaged` fails with `spawn UNKNOWN`. To check, open **Windows Security → App & browser control → Smart App Control**.
+
+If it's on, run Duet from the clone instead of the packaged build:
+
+```powershell
+npm start
+```
+
+This uses the Electron that `npm ci` installed, which Smart App Control allows. **Copy MCP config** then points at that Electron and at `src/mcp.mjs` in the clone. A source run keeps its profile in `.duet-data` in the clone, not in `release/.duet-data`, so accounts linked in a packaged build need to be linked again.
+
 ### macOS
 
 See the [Apple Silicon setup guide](MAC_SETUP.md) for a local build and MCP configuration. It uses an ad-hoc signature. A native Mac build and live Mac use still need verification.
