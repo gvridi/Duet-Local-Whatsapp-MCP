@@ -232,7 +232,7 @@ function chatButton(name, onclick, className = 'draft-title open-chat') {
 function ownerChip(w) {
   if (!w.ownerLink) {
     const chip = element('span', w.owner ? w.ownerText : 'An agent', 'owner');
-    if (w.owner) chip.title = `Find "${w.owner.sessionName}" in ${w.owner.app === 'claude' ? 'Claude' : w.owner.app === 'codex' ? 'Codex' : 'your agent app'}`;
+    if (w.owner) chip.title = `Find "${w.owner.sessionName}" in ${w.owner.app === 'claude' ? 'Claude' : w.owner.app === 'codex' ? 'Codex' : w.owner.app === 'antigravity' ? 'Antigravity' : 'your agent app'}`;
     return chip;
   }
   const b = element('button', undefined, 'owner owner-link');

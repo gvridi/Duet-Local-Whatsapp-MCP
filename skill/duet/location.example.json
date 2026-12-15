@@ -2,5 +2,5 @@
   "app": "<absolute path to the clone>/release/WhatsApp-Duet-win32-x64/WhatsApp-Duet.exe",
   "mcpScript": "<absolute path to the clone>/release/WhatsApp-Duet-win32-x64/resources/app.asar/src/mcp.mjs",
   "discovery": "<absolute path to the clone>/release/.duet-data/agent-connection.json",
-  "version": "0.3.0"
+  "version": "0.3.3"
 }

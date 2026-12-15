@@ -185,3 +185,49 @@ test('save_contact: dry runs never use the journal; real saves need and honour a
   await assert.rejects(() => s.dispatch('save_contact', parseTool('save_contact', { ...args, firstName: 'Pedro' })), /different action/);
   await assert.rejects(() => s.dispatch('save_contact', parseTool('save_contact', { account: 'a', firstName: 'Juan', dryRun: true })), /contactId/);
 });
+
+test('changed_chats pages large checkpoints and never advances past omitted index entries', async t => {
+  const ids = Array.from({ length: 501 }, (_, i) => `${i + 1}@lid`);
+  const { s, directory, calls } = service(Object.fromEntries(ids.map(id => [id, []])));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const task = s.store.createTask('a', { title: 'Large task', instruction: 'Check all', checkpoint: { chatIds: ids, eventCursor: 0 } });
+  const args = { account: 'a', taskId: task.id, updateTask: true };
+  const full = await s.dispatch('changed_chats', args);
+  assert.deepEqual(calls.filter(c => c.action === 'chat_activity').map(c => c.args.chatIds.length), [500, 1]);
+  assert.equal(full.complete, true);
+  assert.equal(full.checkpoint.updated, true);
+  const version = task.version;
+  const call = s.runtime.call;
+  s.runtime.call = async (...params) => {
+    const result = await call(...params);
+    if (params[1] === 'chat_activity') result.chats = result.chats.filter(c => c.requestedId !== ids.at(-1));
+    return result;
+  };
+  const partial = await s.dispatch('changed_chats', args);
+  assert.equal(partial.complete, false);
+  assert.equal(partial.checkpoint.updated, false);
+  assert.equal(task.version, version);
+  assert.deepEqual(partial.unverified.map(c => c.chatId), [ids.at(-1)]);
+});
+
+test('changed_chats preserves a checkpoint on index failure or a mid-check kill switch', async t => {
+  const { s, directory } = service();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const task = s.store.createTask('a', { title: 'Outreach', instruction: 'Check replies', checkpoint: { chatIds: ['1@lid'], eventCursor: 0 } });
+  const args = { account: 'a', taskId: task.id, updateTask: true };
+  s.store.event('a', 'message', msg('1@lid', 1, false, nowSec()));
+  s.runtime.call = async () => ({ chats: [{ requestedId: '1@lid', error: 'Index unavailable' }] });
+  const result = await s.dispatch('changed_chats', args);
+  assert.equal(result.changed.length, 1);
+  assert.equal(result.unchangedCount, 0);
+  assert.equal(result.complete, false);
+  assert.equal(result.checkpoint.updated, false);
+  s.assertAccess = a => { if (!a.agentEnabled) throw new Error('Access disabled'); };
+  s.runtime.call = async () => {
+    s.accounts[0].agentEnabled = false;
+    return { chats: [{ requestedId: '1@lid', lastMessage: 'new' }] };
+  };
+  await assert.rejects(s.dispatch('changed_chats', args), /Access disabled/);
+  assert.equal(task.version, 1);
+  assert.equal(task.checkpoint.eventCursor, 0);
+});

@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
 import protocol from './protocol.cjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +16,10 @@ async function call(tool, args) {
     return { content: [{ type: 'text', text: JSON.stringify(result) }] };
   } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; }
 }
-function register(name, description, inputSchema, readOnlyHint = true) {
-  server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint || Boolean(inputSchema.idempotencyKey), openWorldHint: true } }, args => call(name, args));
+function register(tool) {
+  const { name, description, inputSchema, readOnlyHint, destructiveHint, idempotentHint } = tool;
+  // Match parseTool at the bridge. Silently dropping a misspelled dryRun could turn a preview into a write.
+  server.registerTool(name, { description, inputSchema: z.object(inputSchema).strict(), annotations: { readOnlyHint, destructiveHint, idempotentHint, openWorldHint: true } }, args => call(name, args));
 }
-for (const tool of definitions) register(tool.name, tool.description, tool.inputSchema, tool.readOnlyHint);
+for (const tool of definitions) register(tool);
 await server.connect(new StdioServerTransport());
