@@ -30,6 +30,9 @@ test('get_messages exposes historyStatus and sync_chat_history pulls older messa
         return [...localMsgs];
       }
     },
+    whatsapp: {
+      MsgStore: { get: id => localMsgs.find(m => m.id === id) || null }
+    },
     webpack: {
       search: pred => {
         const candidates = [
@@ -158,5 +161,47 @@ test('sync_chat_history works when endOfHistoryTransferType is null and reports 
   } finally {
     delete globalThis.WPP;
     delete globalThis.document;
+  }
+});
+
+test('sync_chat_history still calls PDO when getMessages(before) returns newer messages at local edge', async () => {
+  const chatId = '4@lid';
+  const anchor = makeMessage('false_4@lid_10', 1000, 'edge');
+  const newer = makeMessage('false_4@lid_20', 2000, 'newer');
+  let syncedMsgs = [];
+  let pdoCalls = 0;
+  globalThis.WPP = {
+    isReady: true,
+    on: () => {},
+    conn: { isMainReady: () => true },
+    whatsapp: { MsgStore: { get: id => id === anchor.id ? anchor : null } },
+    chat: {
+      get: async () => ({ id: { _serialized: chatId }, endOfHistoryTransferType: 0 }),
+      // Simulate WhatsApp Web returning newer messages at the local edge before PDO arrives.
+      getMessages: async () => [...syncedMsgs, newer]
+    },
+    webpack: {
+      search: pred => {
+        const mod = {
+          sendPeerDataOperationRequest: async () => {
+            pdoCalls++;
+            setTimeout(() => { syncedMsgs = [makeMessage('false_4@lid_5', 500, 'older-from-phone')]; }, 20);
+          }
+        };
+        return pred(mod) ? mod : null;
+      }
+    }
+  };
+  try {
+    const res = await wppAction('sync_chat_history', { chatId, before: anchor.id, waitSeconds: 2, _pollMs: 15 });
+    assert.equal(pdoCalls, 1);
+    assert.equal(res.requested, true);
+    assert.equal(res.synced, true);
+    assert.equal(res.alreadyLocal, false);
+    assert.equal(res.addedCount, 1);
+    assert.equal(res.oldestMessageId, 'false_4@lid_5');
+    assert.equal(res.oldestTimestamp, 500);
+  } finally {
+    delete globalThis.WPP;
   }
 });

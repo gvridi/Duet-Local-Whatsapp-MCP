@@ -325,10 +325,19 @@ async function wppAction(action, args = {}) {
   }
   if (action === 'get_messages') {
     const chatId = jid(args.chatId);
-    const list = await invoke('chat.getMessages', chatId, { count: Math.min(args.limit || 50, 500), ...(args.before ? { id: args.before, direction: 'before' } : args.after ? { id: args.after, direction: 'after' } : {}), onlyUnread: args.unreadOnly || false });
-    const messages = list.map(message);
     let rawChat = null;
     try { rawChat = await invoke('chat.get', chatId); } catch {}
+    let list = await invoke('chat.getMessages', chatId, { count: Math.min(args.limit || 50, 500), ...(args.before ? { id: args.before, direction: 'before' } : args.after ? { id: args.after, direction: 'after' } : {}), onlyUnread: args.unreadOnly || false });
+    if (!list.length && !args.before && !args.after && !args.unreadOnly && rawChat?.msgs) {
+      const models = typeof rawChat.msgs.getModelsArray === 'function' ? rawChat.msgs.getModelsArray() : Array.isArray(rawChat.msgs.models) ? rawChat.msgs.models : [];
+      const fallbackNewest = models.length ? id(models.at(-1)?.id) : null;
+      if (fallbackNewest) {
+        list = await invoke('chat.getMessages', chatId, { count: Math.min(args.limit || 50, 500), id: fallbackNewest, direction: 'before' });
+        const newestModel = models.at(-1);
+        if (newestModel && !list.some(m => id(m?.id) === fallbackNewest)) list = [...list, newestModel];
+      }
+    }
+    const messages = list.map(message);
     const hist = rawChat ? historyState(rawChat) : {};
     return { chatId: args.chatId, messages, oldestMessageId: messages[0]?.id || null, newestMessageId: messages.at(-1)?.id || null, mayHaveMore: messages.length >= (args.limit || 50), ...hist, note: 'Paginate by message IDs. Only history available to this linked WhatsApp client is returned; call sync_chat_history to request older messages from the primary phone when historyStatus is not "complete".' };
   }
@@ -337,28 +346,48 @@ async function wppAction(action, args = {}) {
     const chatId = jid(args.chatId);
     const rawChat = await invoke('chat.get', chatId);
     if (!rawChat) throw new Error('Chat not found in this account.');
-    const fetchOlderThan = async (anchor, count = 500) => {
+    const fetchBeforeRaw = async (anchor, count = 500) => {
       const raw = await invoke('chat.getMessages', chatId, { count, ...(anchor ? { id: anchor, direction: 'before' } : {}) });
       return raw.map(message).filter(m => m.id && m.id !== anchor).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     };
+    const lookupTimestamp = msgId => {
+      if (!msgId) return null;
+      try { const m = W.whatsapp?.MsgStore?.get?.(msgId); if (m?.t || m?.timestamp) return m.t || m.timestamp; } catch {}
+      try {
+        const models = typeof rawChat.msgs?.getModelsArray === 'function' ? rawChat.msgs.getModelsArray() : Array.isArray(rawChat.msgs?.models) ? rawChat.msgs.models : [];
+        const hit = models.find(m => id(m?.id) === msgId);
+        if (hit?.t || hit?.timestamp) return hit.t || hit.timestamp;
+      } catch {}
+      return null;
+    };
     let anchorId = args.before || null;
-    let anchorTimestamp = null;
+    let anchorTimestamp = lookupTimestamp(anchorId);
+    const baselineIds = new Set();
     if (anchorId) {
-      const alreadyOlder = await fetchOlderThan(anchorId, 500);
-      if (alreadyOlder.length > 0) {
-        return { chatId: args.chatId, requested: false, synced: true, alreadyLocal: true, addedCount: alreadyOlder.length, oldestBefore: anchorId, oldestMessageId: alreadyOlder[0].id, oldestTimestamp: alreadyOlder[0].timestamp ?? null, ...historyState(rawChat), waitedMs: 0, note: 'Older messages before the given anchor were already available locally; paginate with get_messages.' };
+      const pre = await fetchBeforeRaw(anchorId, 500);
+      for (const m of pre) baselineIds.add(m.id);
+      // Only treat pre-existing results as already-local older history if they are strictly older
+      // than the anchor timestamp (WhatsApp's msgFindQuery can return newer/same-time messages at the local edge).
+      const trulyOlder = anchorTimestamp != null
+        ? pre.filter(m => m.timestamp != null && m.timestamp < anchorTimestamp)
+        : [];
+      if (trulyOlder.length > 0 && !args.force) {
+        return { chatId: args.chatId, requested: false, synced: true, alreadyLocal: true, addedCount: trulyOlder.length, oldestBefore: anchorId, oldestMessageId: trulyOlder[0].id, oldestTimestamp: trulyOlder[0].timestamp ?? null, ...historyState(rawChat), waitedMs: 0, note: 'Older messages before the given anchor were already available locally; paginate with get_messages.' };
       }
-      try { const m = W.whatsapp?.MsgStore?.get?.(anchorId); anchorTimestamp = m?.t || m?.timestamp || null; } catch {}
     } else {
       let cursor = null;
+      const seen = new Set();
       for (let page = 0; page < 40; page++) {
-        const raw = await invoke('chat.getMessages', chatId, { count: 500, ...(cursor ? { id: cursor, direction: 'before' } : {}) });
-        const batch = raw.map(message).filter(m => m.id && m.id !== cursor).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+        const batch = (await fetchBeforeRaw(cursor, 500)).filter(m => !seen.has(m.id));
         if (!batch.length) break;
+        for (const m of batch) seen.add(m.id);
         anchorId = batch[0].id;
-        anchorTimestamp = batch[0].timestamp ?? null;
+        anchorTimestamp = batch[0].timestamp ?? anchorTimestamp;
         cursor = anchorId;
-        if (raw.length < 500) break;
+        if (batch.length < 500) break;
+      }
+      if (anchorId) {
+        for (const m of await fetchBeforeRaw(anchorId, 500)) baselineIds.add(m.id);
       }
     }
     const beforeState = historyState(rawChat);
@@ -373,15 +402,19 @@ async function wppAction(action, args = {}) {
     const waitMs = Math.min(Math.max(args.waitSeconds ?? 12, 0), 25) * 1000;
     const deadline = started + waitMs;
     const pollMs = Math.min(Math.max(args._pollMs ?? 500, 10), 1000);
+    const findNewOlder = async () => {
+      const raw = await fetchBeforeRaw(anchorId, 500);
+      return raw.filter(m => !baselineIds.has(m.id) && (anchorTimestamp == null || m.timestamp == null || m.timestamp <= anchorTimestamp));
+    };
     let older = [];
     let latestChat = rawChat;
     while (Date.now() < deadline) {
       await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
-      older = await fetchOlderThan(anchorId, 500);
+      older = await findNewOlder();
       if (older.length > 0) {
         if (Date.now() < deadline) {
           await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
-          const settled = await fetchOlderThan(anchorId, 500);
+          const settled = await findNewOlder();
           if (settled.length >= older.length) older = settled;
         }
         break;
