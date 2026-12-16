@@ -42,6 +42,29 @@ async function wppAction(action, args = {}) {
     const c = raw;
     return { id: id(c.id), title: c.name || c.formattedTitle || c.contact?.name || c.contact?.pushname || id(c.id), isGroup: Boolean(c.isGroup || id(c.id)?.endsWith('@g.us')), unreadCount: c.unreadCount || 0, archived: Boolean(c.archive), pinned: Boolean(c.pin), timestamp: c.t, lastMessage: c.lastReceivedKey ? id(c.lastReceivedKey) : null };
   };
+  const historyState = raw => {
+    const type = raw?.endOfHistoryTransferType ?? null;
+    if (type === 1) return { endOfHistoryTransferType: 1, hasMoreOnPhone: false, historyStatus: 'complete' };
+    if (type === 0 || type === 2) return { endOfHistoryTransferType: type, hasMoreOnPhone: true, historyStatus: 'more_on_phone' };
+    return { endOfHistoryTransferType: type, hasMoreOnPhone: null, historyStatus: 'unknown' };
+  };
+  const findHistorySyncModule = () => {
+    if (typeof W.chat?.syncHistory === 'function') return { kind: 'wpp', fn: c => W.chat.syncHistory(c.id) };
+    const fromRequire = name => { try { return typeof globalThis.require === 'function' ? globalThis.require(name) : null; } catch { return null; } };
+    const fromWebpack = pred => { try { return typeof W.webpack?.search === 'function' ? W.webpack.search(pred) : null; } catch { return null; } };
+    const pdoMod = fromRequire('WAWebSendNonMessageDataRequest') || fromWebpack(m => typeof m?.sendPeerDataOperationRequest === 'function');
+    if (typeof pdoMod?.sendPeerDataOperationRequest === 'function') {
+      const reqTypes = fromRequire('WAWebPeerDataOperationRequestType')?.PeerDataOperationRequestType
+        || fromWebpack(m => m && m.HISTORY_SYNC_ON_DEMAND != null && (m.UPLOAD_STICKER != null || m.FULL_HISTORY_SYNC_ON_DEMAND != null));
+      const opType = reqTypes?.HISTORY_SYNC_ON_DEMAND ?? 3;
+      return { kind: 'pdo', fn: c => pdoMod.sendPeerDataOperationRequest(opType, { chatId: c.id }) };
+    }
+    const onDemandMod = fromWebpack(m => typeof m?.sendHistorySyncOnDemandRequest === 'function');
+    if (typeof onDemandMod?.sendHistorySyncOnDemandRequest === 'function') {
+      return { kind: 'ondemand', fn: c => onDemandMod.sendHistorySyncOnDemandRequest(c.id) };
+    }
+    return null;
+  };
   const fn = name => {
     let result = W;
     for (const part of name.split('.')) result = result?.[part];
@@ -82,6 +105,7 @@ async function wppAction(action, args = {}) {
   if (action === 'status') {
     const names = ['chat.list','chat.getMessages','chat.sendTextMessage','chat.sendFileMessage','chat.downloadMedia','chat.editMessage','chat.deleteMessage','chat.sendReactionToMessage','chat.getMessageACK','contact.list','contact.save','group.getParticipants','group.create','whatsapp.msgFindSearch'];
     const capabilities = Object.fromEntries(names.map(name => { try { return [name, Boolean(fn(name))]; } catch { return [name, false]; } }));
+    capabilities['chat.syncHistory'] = Boolean(findHistorySyncModule());
     const mainReady = W.conn.isMainReady?.() ?? true;
     return { ready: mainReady, authenticated: W.conn.isAuthenticated(), mainReady, mainLoaded: W.conn.isMainLoaded?.() ?? null, historySync: W.conn.getHistorySyncProgress?.() ?? null, visibility: document.visibilityState, selfId: id(selfLid() || W.conn.getMyUserId()), integrationVersion: W.version, searchEngine: capabilities['whatsapp.msgFindSearch'] ? 'indexed' : 'history-scan', capabilities };
   }
@@ -300,9 +324,94 @@ async function wppAction(action, args = {}) {
     return { contacts: matches.slice(offset, offset + limit), total: matches.length, nextOffset: offset + limit < matches.length ? offset + limit : null };
   }
   if (action === 'get_messages') {
-    const list = await invoke('chat.getMessages', jid(args.chatId), { count: Math.min(args.limit || 50, 500), ...(args.before ? { id: args.before, direction: 'before' } : args.after ? { id: args.after, direction: 'after' } : {}), onlyUnread: args.unreadOnly || false });
+    const chatId = jid(args.chatId);
+    const list = await invoke('chat.getMessages', chatId, { count: Math.min(args.limit || 50, 500), ...(args.before ? { id: args.before, direction: 'before' } : args.after ? { id: args.after, direction: 'after' } : {}), onlyUnread: args.unreadOnly || false });
     const messages = list.map(message);
-    return { chatId: args.chatId, messages, oldestMessageId: messages[0]?.id || null, newestMessageId: messages.at(-1)?.id || null, mayHaveMore: messages.length >= (args.limit || 50), note: 'Paginate by message IDs. Only history available to this linked WhatsApp client can be retrieved.' };
+    let rawChat = null;
+    try { rawChat = await invoke('chat.get', chatId); } catch {}
+    const hist = rawChat ? historyState(rawChat) : {};
+    return { chatId: args.chatId, messages, oldestMessageId: messages[0]?.id || null, newestMessageId: messages.at(-1)?.id || null, mayHaveMore: messages.length >= (args.limit || 50), ...hist, note: 'Paginate by message IDs. Only history available to this linked WhatsApp client is returned; call sync_chat_history to request older messages from the primary phone when historyStatus is not "complete".' };
+  }
+  if (action === 'sync_chat_history') {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const chatId = jid(args.chatId);
+    const rawChat = await invoke('chat.get', chatId);
+    if (!rawChat) throw new Error('Chat not found in this account.');
+    const fetchOlderThan = async (anchor, count = 500) => {
+      const raw = await invoke('chat.getMessages', chatId, { count, ...(anchor ? { id: anchor, direction: 'before' } : {}) });
+      return raw.map(message).filter(m => m.id && m.id !== anchor).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    };
+    let anchorId = args.before || null;
+    let anchorTimestamp = null;
+    if (anchorId) {
+      const alreadyOlder = await fetchOlderThan(anchorId, 500);
+      if (alreadyOlder.length > 0) {
+        return { chatId: args.chatId, requested: false, synced: true, alreadyLocal: true, addedCount: alreadyOlder.length, oldestBefore: anchorId, oldestMessageId: alreadyOlder[0].id, oldestTimestamp: alreadyOlder[0].timestamp ?? null, ...historyState(rawChat), waitedMs: 0, note: 'Older messages before the given anchor were already available locally; paginate with get_messages.' };
+      }
+      try { const m = W.whatsapp?.MsgStore?.get?.(anchorId); anchorTimestamp = m?.t || m?.timestamp || null; } catch {}
+    } else {
+      let cursor = null;
+      for (let page = 0; page < 40; page++) {
+        const raw = await invoke('chat.getMessages', chatId, { count: 500, ...(cursor ? { id: cursor, direction: 'before' } : {}) });
+        const batch = raw.map(message).filter(m => m.id && m.id !== cursor).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+        if (!batch.length) break;
+        anchorId = batch[0].id;
+        anchorTimestamp = batch[0].timestamp ?? null;
+        cursor = anchorId;
+        if (raw.length < 500) break;
+      }
+    }
+    const beforeState = historyState(rawChat);
+    if (beforeState.endOfHistoryTransferType === 1) {
+      return { chatId: args.chatId, requested: false, synced: false, alreadyLocal: false, addedCount: 0, oldestBefore: anchorId, oldestMessageId: anchorId, oldestTimestamp: anchorTimestamp, ...beforeState, waitedMs: 0, note: 'WhatsApp reports no older messages remain on the primary phone for this chat.' };
+    }
+    try { if (typeof W.webpack?.ensureLazyModule === 'function') await W.webpack.ensureLazyModule('WAWebSendNonMessageDataRequest'); } catch {}
+    const syncer = findHistorySyncModule();
+    if (!syncer) throw new Error('WhatsApp capability unavailable: chat.syncHistory. Report this version mismatch; do not invent a fallback.');
+    const started = Date.now();
+    const requestResult = await syncer.fn(rawChat);
+    const waitMs = Math.min(Math.max(args.waitSeconds ?? 12, 0), 25) * 1000;
+    const deadline = started + waitMs;
+    const pollMs = Math.min(Math.max(args._pollMs ?? 500, 10), 1000);
+    let older = [];
+    let latestChat = rawChat;
+    while (Date.now() < deadline) {
+      await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
+      older = await fetchOlderThan(anchorId, 500);
+      if (older.length > 0) {
+        if (Date.now() < deadline) {
+          await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
+          const settled = await fetchOlderThan(anchorId, 500);
+          if (settled.length >= older.length) older = settled;
+        }
+        break;
+      }
+      try { latestChat = (await invoke('chat.get', chatId)) || latestChat; } catch {}
+      if (latestChat?.endOfHistoryTransferType === 1) break;
+    }
+    try { latestChat = (await invoke('chat.get', chatId)) || latestChat; } catch {}
+    const afterState = historyState(latestChat);
+    const synced = older.length > 0;
+    const newOldest = older[0] || null;
+    return {
+      chatId: args.chatId,
+      requested: true,
+      method: syncer.kind,
+      requestId: typeof requestResult === 'string' ? requestResult : null,
+      synced,
+      alreadyLocal: false,
+      addedCount: older.length,
+      oldestBefore: anchorId,
+      oldestMessageId: newOldest?.id || anchorId,
+      oldestTimestamp: newOldest?.timestamp ?? anchorTimestamp,
+      ...afterState,
+      waitedMs: Date.now() - started,
+      note: synced
+        ? 'Older messages synced from the primary phone into local history. Read them with get_messages (before = oldestBefore), and call sync_chat_history again if more history is needed.'
+        : afterState.endOfHistoryTransferType === 1
+          ? 'WhatsApp confirmed no older messages remain on the primary phone for this chat.'
+          : 'Requested older history from the primary phone, but no new messages arrived before timeout. The phone may be offline, asleep, throttled, or have no older messages for this chat.'
+    };
   }
   if (action === 'search_messages') {
     let indexed = false; try { indexed = Boolean(fn('whatsapp.msgFindSearch')); } catch {}

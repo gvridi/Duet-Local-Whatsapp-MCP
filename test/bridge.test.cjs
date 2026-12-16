@@ -28,7 +28,7 @@ test('MCP SDK client negotiates tools and forwards explicit account through the 
   try {
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.resolve(__dirname, '../src/mcp.mjs')], env: { ...process.env, DUET_DISCOVERY: file } }));
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 39);
+    assert.equal(listed.tools.length, 40);
     assert.match(client.getInstructions(), /FULL ACCESS kill switch/);
     assert.match(client.getInstructions(), /match the user's writing style in that specific chat/);
     assert.equal(listed.tools.some(t => /eval|javascript|authorize/.test(t.name)), false);
@@ -43,6 +43,7 @@ test('MCP SDK client negotiates tools and forwards explicit account through the 
     expectHints(['list_accounts', 'account_status', 'list_chats', 'search_chats', 'resolve_contact', 'list_contacts',
       'get_messages', 'search_messages', 'read_current_chat', 'screenshot', 'chat_info', 'message_status', 'list_drafts',
       'group_info', 'get_operation', 'get_events', 'wait_events', 'list_tasks', 'list_watches'], true, false, true);
+    expectHints(['sync_chat_history'], true, false, false);
     expectHints(['send_text', 'send_file', 'send_draft', 'forward_message'], false, false, true);
     expectHints(['download_media', 'create_task'], false, false, false);
     // Opening can clear unread state, drafts evict older entries, and watches can replace or take over.

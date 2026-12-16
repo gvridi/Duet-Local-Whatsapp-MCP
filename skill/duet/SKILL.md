@@ -37,7 +37,8 @@ Write arguments with a safe file tool and pass `--args-file` (or `--stdin`); nev
 
 ## Read, search, and media
 
-- `get_messages`: up to 500 messages/page using `before` / `after` message IDs. State coverage and gaps accurately; deleted, view-once, disappearing, or unsynced history/media may be unavailable.
+- `get_messages`: up to 500 messages/page using `before` / `after` message IDs. Reports `historyStatus` (`more_on_phone` / `complete` / `unknown`). State coverage and gaps accurately; deleted, view-once, disappearing, or unsynced history/media may be unavailable.
+- `sync_chat_history`: requests an older chunk of messages for one chat from the primary phone (WhatsApp on-demand history sync) when `get_messages` reaches the local limit. Pass `before` (the oldest message ID already read) and wait for `addedCount > 0`, then read the newly synced messages with `get_messages`.
 - `search_messages`: global or per-chat search (also matches media captions). Follow `nextPage` (indexed) or `nextCursor` (scan) until `eof` or satisfied, and report coverage/warnings.
 - `read_current_chat` can expose unsent composer text and `screenshot` may show a QR code. Use these only for troubleshooting within the task. Media captions appear in `text`.
 - `download_media` saves media/voice notes locally (up to 100 MiB, never overwrites). Use `send_file` only for authorized transfers with an absolute `filePath` (100 MiB max). For voice notes use `type: "audio"` and `voiceNote: true`.

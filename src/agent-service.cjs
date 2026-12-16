@@ -39,8 +39,8 @@ function checkpointChats(checkpoint = {}) {
   return out;
 }
 const brief = (m, extra = {}) => ({ id: m.id, type: m.type, text: typeof m.text === 'string' ? m.text.slice(0, 1500) : null, hasMedia: Boolean(m.hasMedia), timestamp: m.timestamp ?? null, ...extra });
-const API_READS = new Set(['list_chats','search_chats','resolve_contact','list_contacts','get_messages','search_messages','open_chat','chat_info','message_status','group_info']);
-const READY_WAIT_READS = new Set(['list_chats','search_chats','resolve_contact','list_contacts','get_messages','search_messages','chat_info','message_status','group_info','changed_chats','download_media']);
+const API_READS = new Set(['list_chats','search_chats','resolve_contact','list_contacts','get_messages','sync_chat_history','search_messages','open_chat','chat_info','message_status','group_info']);
+const READY_WAIT_READS = new Set(['list_chats','search_chats','resolve_contact','list_contacts','get_messages','sync_chat_history','search_messages','chat_info','message_status','group_info','changed_chats','download_media']);
 const envReadyTimeout = Number(process.env.DUET_READY_TIMEOUT_MS);
 const DEFAULT_READY_TIMEOUT_MS = Number.isFinite(envReadyTimeout) && envReadyTimeout >= 0 && envReadyTimeout <= 120000 ? envReadyTimeout : 75000;
 const DEFAULT_READY_POLL_MS = 500;
